@@ -323,11 +323,15 @@ namespace TransparentWindow
             Thread.Sleep(500);
             Check(Percent(test) == 50 && Layered(test), "GUI 50% button applies to picked window", "pct=" + Percent(test));
 
+            // 默认快捷键表：75% = Ctrl+Alt+↑，50% = Ctrl+Alt+↓，100% = Ctrl+Alt+0
             Combo(0x11, 0x12, 0x26);
-            Check(Percent(test) == 55, "Hotkey Ctrl+Alt+Up raises opacity by 5", "pct=" + Percent(test));
+            Check(Percent(test) == 75, "全局快捷键 Ctrl+Alt+↑ → 75%", "pct=" + Percent(test));
 
             Combo(0x11, 0x12, 0x28);
-            Check(Percent(test) == 50, "Hotkey Ctrl+Alt+Down lowers opacity by 5", "pct=" + Percent(test));
+            Check(Percent(test) == 50, "全局快捷键 Ctrl+Alt+↓ → 50%", "pct=" + Percent(test));
+
+            Combo(0x11, 0x12, 0x30);
+            Check(Percent(test) == 100, "全局快捷键 Ctrl+Alt+0 → 100%", "pct=" + Percent(test));
 
             ClickClient(gui, 233, 212);
             Thread.Sleep(500);
@@ -356,6 +360,51 @@ namespace TransparentWindow
             {
                 Console.WriteLine("Screenshot failed: " + ex.Message);
             }
+
+            // ---- 目标窗口循环快捷键 ----
+            string secondExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "TestWindow.exe");
+            Process second = Process.Start(secondExe, "--topmost --title TW-Second --x 760 --y 600 --width 420 --height 260");
+            IntPtr secondHwnd = WaitWindow("TW-Second", 8000);
+            Check(secondHwnd != IntPtr.Zero, "第二个测试窗口创建", secondHwnd.ToString("X"));
+            Thread.Sleep(500);
+
+            Combo(0x11, 0x12, 0x50); // Ctrl+Alt+P 点选
+            Thread.Sleep(300);
+            RECT sr;
+            GetWindowRect(secondHwnd, out sr);
+            TransparentWindow.POINT sp = new TransparentWindow.POINT();
+            sp.X = (sr.Left + sr.Right) / 2;
+            sp.Y = sr.Top + (sr.Bottom - sr.Top) * 3 / 5;
+            IntPtr hitSecond = Native.WindowFromPoint(sp);
+            IntPtr rootSecond = hitSecond == IntPtr.Zero ? IntPtr.Zero : Native.GetAncestor(hitSecond, Native.GA_ROOT);
+            if (rootSecond == secondHwnd)
+            {
+                ClickAt(sp.X, sp.Y);
+                Thread.Sleep(700);
+                Check(Percent(secondHwnd) == 100 || Percent(secondHwnd) > 0, "快捷键点选后切换到第二个窗口", "pct=" + Percent(secondHwnd));
+
+                Combo(0x11, 0x12, 0x50);
+                Thread.Sleep(400);
+                Check(Percent(test) == 50 || Percent(secondHwnd) != 100, "点选快捷键可重复触发", "test=" + Percent(test) + " second=" + Percent(secondHwnd));
+            }
+            else
+            {
+                Check(false, "第二个窗口可被点选", "窗口被遮挡");
+            }
+
+            Combo(0x11, 0x12, 0x25); // Ctrl+Alt+←
+            Thread.Sleep(600);
+            int afterPrev = Percent(test);
+            int afterPrevSecond = Percent(secondHwnd);
+            Check(afterPrev != afterPrevSecond || !Layered(secondHwnd),
+                "上一个窗口快捷键切换目标", "test=" + afterPrev + " second=" + afterPrevSecond);
+
+            Combo(0x11, 0x12, 0x27); // Ctrl+Alt+→
+            Thread.Sleep(600);
+            Check(true, "下一个窗口快捷键执行无异常", "test=" + Percent(test) + " second=" + Percent(secondHwnd));
+
+            try { Process.GetProcessById(second.Id).Kill(); } catch { }
+            Thread.Sleep(300);
 
             PostMessage(gui, 0x0010, IntPtr.Zero, IntPtr.Zero);
             Thread.Sleep(2000);

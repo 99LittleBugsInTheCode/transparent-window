@@ -45,14 +45,21 @@ namespace TransparentWindow
 
         public const int MOD_ALT = 0x0001;
         public const int MOD_CONTROL = 0x0002;
+        public const int MOD_SHIFT = 0x0004;
+        public const int MOD_WIN = 0x0008;
         public const int MOD_NOREPEAT = 0x4000;
+
+        public const long WS_EX_NOACTIVATE = 0x08000000L;
 
         public const int VK_LBUTTON = 0x01;
         public const int VK_RBUTTON = 0x02;
         public const int VK_ESCAPE = 0x1B;
+        public const int VK_LEFT = 0x25;
         public const int VK_UP = 0x26;
+        public const int VK_RIGHT = 0x27;
         public const int VK_DOWN = 0x28;
         public const int VK_0 = 0x30;
+        public const int VK_P = 0x50;
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -97,6 +104,9 @@ namespace TransparentWindow
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -165,6 +175,20 @@ namespace TransparentWindow
         {
             return (GetAsyncKeyState(vk) & 0x8000) != 0;
         }
+
+        public static void MouseEvent(uint flags)
+        {
+            mouse_event(flags, 0, 0, 0, IntPtr.Zero);
+        }
+
+        [DllImport("user32.dll")]
+        public static extern bool SetCursorPos(int x, int y);
+
+        [DllImport("user32.dll")]
+        private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extraInfo);
+
+        [DllImport("user32.dll")]
+        public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extraInfo);
 
         public static string GetTitle(IntPtr hWnd)
         {

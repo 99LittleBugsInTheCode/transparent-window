@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -13,6 +14,7 @@ namespace TransparentWindow
         private const int HotPick = 2;
         private const int HotClose = 3;
         private const int HotMin = 4;
+        private const int HotSettings = 5;
         private const int HotQuickBase = 10;
         private const int HotRestoreAll = 20;
 
@@ -21,11 +23,16 @@ namespace TransparentWindow
 
         private static readonly int[] QuickValues = new int[] { 100, 75, 50, 25 };
 
+        private AppConfig _config = AppConfig.CreateDefault();
+        private HotkeyManager _hotkeys;
+
         private IntPtr _target = IntPtr.Zero;
         private string _targetTitle = string.Empty;
         private string _targetProc = string.Empty;
         private int _percent = 100;
         private bool _syncing;
+
+        private readonly List<IntPtr> _history = new List<IntPtr>();
 
         private int _hot = HotNone;
         private int _pressed = HotNone;
@@ -40,6 +47,7 @@ namespace TransparentWindow
 
         private Rectangle _closeR;
         private Rectangle _minR;
+        private Rectangle _settingsR;
         private Rectangle _cardR;
         private Rectangle _pickR;
         private Rectangle _restoreAllR;
@@ -74,6 +82,8 @@ namespace TransparentWindow
             catch
             {
             }
+
+            _config = ConfigStore.Load();
 
             _slider = new OpacitySlider();
             _slider.Minimum = 1;
@@ -112,9 +122,9 @@ namespace TransparentWindow
         private void LayoutUi()
         {
             int w = ClientSize.Width;
-            int h = ClientSize.Height;
             _closeR = new Rectangle(w - Ui.S(38), Ui.S(8), Ui.S(28), Ui.S(26));
             _minR = new Rectangle(w - Ui.S(70), Ui.S(8), Ui.S(28), Ui.S(26));
+            _settingsR = new Rectangle(w - Ui.S(102), Ui.S(8), Ui.S(28), Ui.S(26));
             _cardR = new Rectangle(Ui.S(16), Ui.S(46), w - Ui.S(32), Ui.S(64));
             _pickR = new Rectangle(_cardR.Right - Ui.S(44), _cardR.Top + Ui.S(16), Ui.S(32), Ui.S(32));
 
@@ -136,21 +146,56 @@ namespace TransparentWindow
             _tray = new NotifyIcon();
             _tray.Icon = Icon != null ? Icon : SystemIcons.Application;
             _tray.Text = "窗口透明度";
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Font = Ui.Body;
-            ToolStripMenuItem show = new ToolStripMenuItem("显示主界面");
-            show.Click += delegate { RestoreFromTray(); };
-            ToolStripMenuItem restore = new ToolStripMenuItem("还原全部窗口");
-            restore.Click += delegate { DoRestoreAll(); };
-            ToolStripMenuItem exit = new ToolStripMenuItem("退出");
-            exit.Click += delegate { Close(); };
-            menu.Items.Add(show);
-            menu.Items.Add(restore);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(exit);
-            _tray.ContextMenuStrip = menu;
+            _tray.ContextMenuStrip = TrayMenu.Build(new TrayActions(this), Ui.Body);
             _tray.DoubleClick += delegate { RestoreFromTray(); };
             _tray.Visible = true;
+        }
+
+        /// <summary>把主窗口能力暴露给托盘菜单。</summary>
+        private sealed class TrayActions : ITrayActions
+        {
+            private readonly MainForm _form;
+
+            public TrayActions(MainForm form)
+            {
+                _form = form;
+            }
+
+            public bool HasTarget
+            {
+                get { return _form._target != IntPtr.Zero && Native.IsWindow(_form._target); }
+            }
+
+            public int CurrentPercent
+            {
+                get { return _form._percent; }
+            }
+
+            public void ShowMain()
+            {
+                _form.RestoreFromTray();
+            }
+
+            public void ShowSettings()
+            {
+                // 托盘里直接打开设置：主界面保持隐藏，设置窗口自身置顶
+                _form.ShowSettings();
+            }
+
+            public void ApplyPercent(int percent)
+            {
+                _form.ApplyToTarget(percent);
+            }
+
+            public void RestoreAll()
+            {
+                _form.DoRestoreAll();
+            }
+
+            public void Exit()
+            {
+                _form.Close();
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -165,17 +210,50 @@ namespace TransparentWindow
             {
             }
 
-            uint mods = Native.MOD_CONTROL | Native.MOD_ALT | Native.MOD_NOREPEAT;
-            Native.RegisterHotKey(Handle, 1, mods, Native.VK_UP);
-            Native.RegisterHotKey(Handle, 2, mods, Native.VK_DOWN);
-            Native.RegisterHotKey(Handle, 3, mods, Native.VK_0);
+            _hotkeys = new HotkeyManager(Handle);
+            ApplyHotkeys(false);
+        }
+
+        private void ApplyHotkeys(bool announce)
+        {
+            if (_hotkeys == null) return;
+            List<string> errors = _hotkeys.Apply(_config);
+            if (errors.Count > 0)
+            {
+                string msg = string.Join("\r\n", errors.ToArray());
+                SetStatus("快捷键未全部生效", Theme.Danger);
+                Invalidate();
+                ShowBalloon("部分快捷键没有生效", msg);
+            }
+            else if (announce)
+            {
+                SetStatus("快捷键已更新", Theme.Good);
+                Invalidate();
+            }
+        }
+
+        private void ShowBalloon(string title, string text)
+        {
+            try
+            {
+                if (_tray == null) return;
+                _tray.BalloonTipTitle = title;
+                _tray.BalloonTipText = text;
+                _tray.BalloonTipIcon = ToolTipIcon.Warning;
+                _tray.ShowBalloonTip(6000);
+            }
+            catch
+            {
+            }
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            Native.UnregisterHotKey(Handle, 1);
-            Native.UnregisterHotKey(Handle, 2);
-            Native.UnregisterHotKey(Handle, 3);
+            if (_hotkeys != null)
+            {
+                _hotkeys.Dispose();
+                _hotkeys = null;
+            }
             base.OnHandleDestroyed(e);
         }
 
@@ -194,8 +272,10 @@ namespace TransparentWindow
 
             Ui.FillRound(g, new Rectangle(Ui.S(18), Ui.S(13), Ui.S(4), Ui.S(16)), Ui.S(2), Theme.Accent);
             Ui.DrawText(g, "窗口透明度", Ui.Title, Theme.Text,
-                new Rectangle(Ui.S(30), Ui.S(9), w - Ui.S(120), Ui.S(24)), Ui.LeftMid);
+                new Rectangle(Ui.S(30), Ui.S(9), w - Ui.S(150), Ui.S(24)), Ui.LeftMid);
 
+            DrawChrome(g, _settingsR, _hot == HotSettings, false);
+            DrawGear(g, _settingsR, _hot == HotSettings ? Theme.White : Theme.Muted);
             DrawChrome(g, _minR, _hot == HotMin, false);
             DrawChrome(g, _closeR, _hot == HotClose, true);
 
@@ -247,10 +327,47 @@ namespace TransparentWindow
                 new Rectangle(Ui.S(20), Ui.S(234), w - Ui.S(40), Ui.S(30)),
                 TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
 
-            Ui.DrawText(g, "Ctrl+Alt+↑/↓ 微调 · Ctrl+Alt+0 还原 · 退出时自动恢复", Ui.Tiny, Theme.Muted,
-                new Rectangle(Ui.S(20), Ui.S(272), w - Ui.S(40), Ui.S(16)), Ui.LeftMid);
+            Ui.DrawText(g, ShortHotkeySummary(), Ui.Tiny, Theme.Muted,
+                new Rectangle(Ui.S(20), Ui.S(272), w - Ui.S(46), Ui.S(16)), Ui.LeftMid);
 
             Ui.StrokeRound(g, new Rectangle(Ui.S(1), Ui.S(1), w - Ui.S(2), h - Ui.S(2)), Ui.S(12), Theme.Line, 1f);
+        }
+
+        private string ShortHotkeySummary()
+        {
+            for (int i = 0; i < _config.Actions.Count; i++)
+            {
+                HotkeyAction a = _config.Actions[i];
+                if (!a.Enabled || !a.HasHotkey) continue;
+                return "全局快捷键：" + a.Describe() + " → " + a.Percent + "%（齿轮可自定义）";
+            }
+            return "尚未设置全局快捷键，点右上角齿轮添加";
+        }
+
+        private void DrawGear(Graphics g, Rectangle r, Color color)
+        {
+            if (_hot == HotSettings)
+            {
+                Ui.FillRound(g, r, Ui.S(7), Theme.CardHover);
+            }
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            float outer = Ui.S(6.5f);
+            float inner = Ui.S(2.6f);
+            using (Pen pen = new Pen(color, Math.Max(1f, Ui.S(1.2f))))
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    double ang = i * Math.PI / 4.0;
+                    float x1 = cx + (float)(Math.Cos(ang) * (outer - Ui.S(1)));
+                    float y1 = cy + (float)(Math.Sin(ang) * (outer - Ui.S(1)));
+                    float x2 = cx + (float)(Math.Cos(ang) * (outer + Ui.S(2.6f)));
+                    float y2 = cy + (float)(Math.Sin(ang) * (outer + Ui.S(2.6f)));
+                    g.DrawLine(pen, x1, y1, x2, y2);
+                }
+                g.DrawEllipse(pen, cx - outer, cy - outer, outer * 2, outer * 2);
+                g.DrawEllipse(pen, cx - inner, cy - inner, inner * 2, inner * 2);
+            }
         }
 
         private void DrawChrome(Graphics g, Rectangle r, bool hot, bool close)
@@ -301,6 +418,7 @@ namespace TransparentWindow
         {
             if (_closeR.Contains(p)) return HotClose;
             if (_minR.Contains(p)) return HotMin;
+            if (_settingsR.Contains(p)) return HotSettings;
             if (_pickR.Contains(p)) return HotPick;
             if (_cardR.Contains(p)) return HotCard;
             for (int i = 0; i < 4; i++)
@@ -314,7 +432,8 @@ namespace TransparentWindow
         private static bool IsHandCursor(int hot)
         {
             return hot == HotCard || hot == HotPick || hot == HotClose || hot == HotMin ||
-                   hot == HotRestoreAll || (hot >= HotQuickBase && hot < HotQuickBase + 4);
+                   hot == HotSettings || hot == HotRestoreAll ||
+                   (hot >= HotQuickBase && hot < HotQuickBase + 4);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -397,6 +516,9 @@ namespace TransparentWindow
                 case HotMin:
                     HideToTray();
                     break;
+                case HotSettings:
+                    ShowSettings();
+                    break;
                 case HotCard:
                     ShowPicker();
                     break;
@@ -467,6 +589,36 @@ namespace TransparentWindow
             Invalidate();
         }
 
+        /// <summary>供快捷键与托盘预设调用：把当前目标窗口设为指定透明度。</summary>
+        private void ApplyToTarget(int percent)
+        {
+            if (percent < 1) percent = 1;
+            if (percent > 100) percent = 100;
+
+            if (_target == IntPtr.Zero || !Native.IsWindow(_target))
+            {
+                SetStatus("还没有目标窗口，先按点选快捷键或点卡片选择", Theme.Accent);
+                Invalidate();
+                return;
+            }
+
+            _syncing = true;
+            _slider.Value = percent;
+            _syncing = false;
+
+            _percent = percent;
+            string error;
+            if (OpacityService.Apply(_target, percent, out error))
+            {
+                SetStatus("已把「" + _targetTitle + "」设为 " + percent + "%", Theme.Good);
+            }
+            else
+            {
+                SetStatus(error, Theme.Danger);
+            }
+            Invalidate();
+        }
+
         private void SetTarget(IntPtr hwnd)
         {
             _target = hwnd;
@@ -481,7 +633,72 @@ namespace TransparentWindow
             _syncing = false;
             _slider.Enabled = true;
 
+            PushHistory(hwnd);
             SetStatus("已选择目标窗口，拖动滑块即可实时调整", Theme.Muted);
+            Invalidate();
+        }
+
+        private void PushHistory(IntPtr hwnd)
+        {
+            _history.Remove(hwnd);
+            _history.Insert(0, hwnd);
+            while (_history.Count > 20)
+            {
+                _history.RemoveAt(_history.Count - 1);
+            }
+        }
+
+        /// <summary>
+        /// 上一个 / 下一个目标窗口。
+        /// 列表顺序按“使用先后”排列：越靠后越新。
+        ///   direction = +1 → 更新的那个（下一个）
+        ///   direction = -1 → 更早的那个（上一个）
+        /// 用完历史后继续在其它可见窗口里循环。
+        /// </summary>
+        private void CycleTarget(int direction)
+        {
+            List<IntPtr> ring = new List<IntPtr>();
+
+            // _history[0] 是最新的，逆序后变成“从旧到新”
+            for (int i = _history.Count - 1; i >= 0; i--)
+            {
+                IntPtr h = _history[i];
+                if (!Native.IsWindow(h)) continue;
+                if (!ring.Contains(h)) ring.Add(h);
+            }
+
+            // 只要用过的窗口够多，就只在“用过的窗口”里循环，
+            // 避免切一下就跑到无关的第三方窗口上。
+            if (ring.Count < 2)
+            {
+                List<WindowInfo> visible = OpacityService.EnumerateWindows();
+                foreach (WindowInfo info in visible)
+                {
+                    if (!ring.Contains(info.Handle)) ring.Add(info.Handle);
+                }
+            }
+
+            if (ring.Count == 0)
+            {
+                SetStatus("没有可以切换的窗口", Theme.Muted);
+                Invalidate();
+                return;
+            }
+
+            int index = ring.IndexOf(_target);
+            int next;
+            if (index < 0)
+            {
+                next = direction > 0 ? 0 : ring.Count - 1;
+            }
+            else
+            {
+                next = (index + direction) % ring.Count;
+                if (next < 0) next += ring.Count;
+            }
+
+            SetTarget(ring[next]);
+            SetStatus((direction > 0 ? "下一个窗口：" : "上一个窗口：") + "「" + _targetTitle + "」", Theme.Good);
             Invalidate();
         }
 
@@ -490,6 +707,7 @@ namespace TransparentWindow
             if (_target != IntPtr.Zero)
             {
                 OpacityService.Restore(_target);
+                _history.Remove(_target);
             }
             _target = IntPtr.Zero;
             _targetTitle = string.Empty;
@@ -527,6 +745,27 @@ namespace TransparentWindow
                 {
                     SetTarget(dlg.SelectedWindow.Handle);
                 }
+            }
+        }
+
+        private void ShowSettings()
+        {
+            SettingsForm dlg = new SettingsForm(_config);
+            try
+            {
+                // 主界面隐藏时（从托盘打开）没有可用 Owner，避免窗口失去焦点
+                DialogResult result = Visible ? dlg.ShowDialog(this) : dlg.ShowDialog();
+                if (result != DialogResult.OK) return;
+
+                _config = dlg.Result;
+                ConfigStore.Save(_config);
+                ApplyHotkeys(true);
+                SetStatus("快捷键已保存并生效", Theme.Good);
+                Invalidate();
+            }
+            finally
+            {
+                dlg.Dispose();
             }
         }
 
@@ -640,15 +879,33 @@ namespace TransparentWindow
             if (m.Msg == Native.WM_HOTKEY)
             {
                 int id = m.WParam.ToInt32();
-                if (_target != IntPtr.Zero && _slider.Enabled)
-                {
-                    if (id == 1) _slider.Value = _percent + 5;
-                    else if (id == 2) _slider.Value = _percent - 5;
-                    else if (id == 3) _slider.Value = 100;
-                }
+                HandleHotkey(id);
                 return;
             }
             base.WndProc(ref m);
+        }
+
+        private void HandleHotkey(int id)
+        {
+            if (_hotkeys == null) return;
+            HotkeySlot slot = _hotkeys.Find(id);
+            if (slot == null) return;
+
+            switch (slot.Kind)
+            {
+                case HotkeyKind.Action:
+                    ApplyToTarget(slot.Percent);
+                    break;
+                case HotkeyKind.TargetPrev:
+                    CycleTarget(-1);
+                    break;
+                case HotkeyKind.TargetNext:
+                    CycleTarget(+1);
+                    break;
+                case HotkeyKind.TargetPick:
+                    StartPick();
+                    break;
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
